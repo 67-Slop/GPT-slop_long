@@ -138,14 +138,40 @@ class TetrisTests(unittest.TestCase):
         self.assertNotIn("销账", game.frame())
         clear = game.frame(b" ")
         self.assertIn("消行  1", clear)
-        self.assertIn("满格证据已逐格闭环，", clear)
-        self.assertIn("准予 1 行原地销账。", clear)
+        self.assertIn("这一行手续齐了，", clear)
+        self.assertIn("准予原地销账。", clear)
         self.assertNotIn("销账", game.frame(b"p"))
-        self.assertIn("准予 1 行原地销账。", game.frame(b"p"))
+        self.assertIn("准予原地销账。", game.frame(b"p"))
         deadline = time.monotonic() + 6
         while "销账" in game.frame():
             self.assertLess(time.monotonic(), deadline)
         self.assertNotIn("销账", game.frame(b"r"))
+
+    def test_multiple_clear_notices(self):
+        for count, first, second in [
+            (2, "两行合并销账，", "空位由空气代持。"),
+            (3, "三层楼板已撤编，", "楼上按原门牌下沉履职。"),
+            (4, "四层实体已追认为空气，", "空气因占满四行一并核销。"),
+        ]:
+            with self.subTest(count=count):
+                seed = [call("按位更新台账并交回实值", ["底账", str(i), "7"], f"预置{i}")
+                        for i in range(200 - 10 * count, 200) if i % 10 != 5]
+                fixture = GAME.read_text().replace("本轮允许滚动复核的是 色号 = 首件;",
+                    "\n".join(seed + ["本轮允许滚动复核的是 色号 = 1;"]))
+                src = Path(self.tmp.name) / "多行验收.long"
+                src.write_text(fixture)
+                binary = src.with_suffix("")
+                subprocess.run([ROOT / "long_bin", "build", src, "-o", binary], check=True)
+                game = Session(binary)
+                try:
+                    game.frame()
+                    game.frame(b"w")
+                    result = game.frame(b" ")
+                    self.assertIn(f"消行  {count}", result)
+                    self.assertIn(first, result)
+                    self.assertIn(second, result)
+                finally:
+                    game.close()
 
     def test_interrupt_and_redirected_input(self):
         result = subprocess.run([self.binary], stdin=subprocess.DEVNULL, capture_output=True)
