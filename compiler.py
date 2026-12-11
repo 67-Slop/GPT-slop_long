@@ -80,6 +80,8 @@ HOST_BUILTINS = {**BUILTINS, **{name: ("deliver", ["可交付正文"], "写入�
 QEMU = "qemu-rv64"
 QEMU_TRIPLE = "riscv64imac-unknown-none-elf"
 QEMU_BUILTINS = {
+    "核对客机可用字节数": ("guest_ram_size", [], "自然数"),
+    "按开机底稿复位客机": ("reset_guest", [], "自然数"),
     "核对平台预留工作区基址": ("workspace_base", [], "自然数"),
     "读取本核时间计数": ("read_time_counter", [], "自然数"),
     "从设备地址现读一个字节": ("mmio_read8", ["自然数"], "自然数"),
@@ -577,7 +579,8 @@ def translate(source: str, target: str = "host") -> str:
     return "\n".join(chunks)
 
 
-def native(code: str, folder: Path, target: str = "host", platform: Path | None = None) -> Path:
+def native(code: str, folder: Path, target: str = "host", platform: Path | None = None,
+           rv64i: bool = False) -> Path:
     compiler = shutil.which("rustc")
     if compiler is None:
         raise CompileError("原生编译需要 PATH 中可用的 rustc")
@@ -593,6 +596,8 @@ def native(code: str, folder: Path, target: str = "host", platform: Path | None 
         code = (platform / "runtime.rs").read_text(encoding="utf-8") + "\n" + code
         flags = ["--target", QEMU_TRIPLE, "-C", "panic=abort", "-C", "relocation-model=static",
                  "-C", "code-model=medium", "-C", f"link-arg=-T{linker_script}"]
+        if rv64i:
+            flags += ["-C", "target-feature=-m,-a,-c", "-C", "link-arg=--no-relax"]
     generated.write_text(code, encoding="utf-8")
     result = subprocess.run([compiler, "--edition=2021", "-O", *flags, str(generated), "-o", str(binary)])
     if result.returncode:
@@ -609,6 +614,7 @@ def main() -> int:
         if name in {"check", "build"}:
             sub.add_argument("--target", choices=("host", QEMU), default="host")
         if name == "build":
+            sub.add_argument("--rv64i", action="store_true", help="仅生成 RV64I 指令，供软件模拟客机使用")
             sub.add_argument("--platform-dir", type=Path, help="qemu-rv64 平台文件目录，默认在源码旁的 platform/")
             sub.add_argument("-o", "--output", type=Path)
     args = parser.parse_args()
@@ -621,6 +627,8 @@ def main() -> int:
         if args.command == "run":
             with tempfile.TemporaryDirectory(prefix="long-bin-") as tmp:
                 return subprocess.run([native(code, Path(tmp))]).returncode
+        if args.rv64i and target != QEMU:
+            raise CompileError("--rv64i 仅适用于 qemu-rv64")
         if args.platform_dir is not None and target != QEMU:
             raise CompileError("--platform-dir 仅适用于 qemu-rv64")
         platform = args.platform_dir or source.parent / "platform"
@@ -628,7 +636,7 @@ def main() -> int:
         if output.resolve() in {source.resolve(), Path(__file__).resolve(), Path(sys.argv[0]).resolve()}:
             raise CompileError("输出路径与源码或编译器重合，请用 -o 单独指定产物")
         with tempfile.TemporaryDirectory(prefix=".long-bin-", dir=output.parent) as tmp:
-            binary = native(code, Path(tmp), target, platform)
+            binary = native(code, Path(tmp), target, platform, args.rv64i)
             os.replace(binary, output)
         return 0
     except (CompileError, OSError, UnicodeError) as exc:

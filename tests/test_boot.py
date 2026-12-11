@@ -1,6 +1,9 @@
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
-from compiler import CompileError, QEMU, translate
+from compiler import CompileError, QEMU, native, translate
 
 
 BOOT = """
@@ -16,6 +19,20 @@ BOOT = """
 
 
 class BootTargetTests(unittest.TestCase):
+    def test_middle_guest_codegen_flags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "kernel.ld").touch()
+            (folder / "runtime.rs").touch()
+            with patch("compiler.shutil.which", return_value="rustc"), patch("compiler.subprocess.run") as run:
+                run.return_value.returncode = 0
+                native("", folder, QEMU, folder, rv64i=True)
+                args = run.call_args.args[0]
+                self.assertIn("target-feature=-m,-a,-c", args)
+                self.assertIn("link-arg=--no-relax", args)
+                native("", folder, QEMU, folder)
+                self.assertNotIn("target-feature=-m,-a,-c", run.call_args.args[0])
+
     def test_byte_primitives(self):
         code = translate(BOOT, QEMU)
         self.assertIn("fn long_kernel_entry()", code)

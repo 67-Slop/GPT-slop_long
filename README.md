@@ -18,7 +18,7 @@ GPT-slop_long 是一门用中文工作汇报写程序的静态类型语言。编
 
 ## QEMU 内核
 
-开机示例和构建入口位于独立项目 `GPT-slop_long-kernel`。在该项目目录执行 `make` 构建，`make run` 启动。编译器提供 `qemu-rv64` 目标，内核项目提供 `platform/runtime.rs` 和 `platform/kernel.ld`。
+开机示例和构建入口位于独立项目 `GPT-slop_long-kernel`。在该项目目录执行 `make` 构建，`make run` 启动。编译器提供 `qemu-rv64` 目标，内核项目提供 `platform/runtime.rs` 和 `platform/kernel.ld`。构建内层客机时可加 `--rv64i`，将代码生成限制为基础整数指令并关闭链接器松弛。
 
 裸机程序可以使用 `从设备地址现读一个字节`、`向设备地址实写一个字节` 操作 MMIO，用 `核对正文的字节总数` 和 `按偏移调取正文原始字节` 访问静态 UTF-8 文本。自然数字面量支持十六进制。设备地址、寄存器位和轮询逻辑由内核源码定义。裸机口径 `读取本核时间计数` 调用平台提供的 `read_time_counter()`，返回 RISC-V 时间计数器的原始读数。
 
