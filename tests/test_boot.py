@@ -53,6 +53,19 @@ class BootTargetTests(unittest.TestCase):
         for operation in ("workspace_base()", ".wrapping_add(", " | ", " & ", " ^ ", ".checked_shl(", "as i64 >>"):
             self.assertIn(operation, code)
 
+    def test_dma_primitives(self):
+        source = BOOT.replace("    本轮按 交付结论", """
+    无上游入参 已按「核对网卡缓冲区基址」原口径提请承接，本次调用实际带回来的东西统一记作 页;
+    页 连同 1 已按「向对齐地址实写半字」原口径提请承接，本次调用实际带回来的东西统一记作 半字;
+    页 连同 2 已按「向对齐地址实写整字」原口径提请承接，本次调用实际带回来的东西统一记作 整字;
+    无上游入参 已按「等待设备与内存交接完成」原口径提请承接，本次调用实际带回来的东西统一记作 屏障;
+    页 已按「从对齐地址现读半字」原口径提请承接，本次调用实际带回来的东西统一记作 短值;
+    页 已按「从对齐地址现读整字」原口径提请承接，本次调用实际带回来的东西统一记作 长值;
+    本轮按 交付结论""")
+        code = translate(source, QEMU)
+        for name in ("net_dma_base", "store16", "store32", "dma_fence", "load16", "load32"):
+            self.assertIn(f"= {name}(", code)
+
     def test_clock_samples_are_separate_calls(self):
         clock = '无上游入参 已按「读取本核时间计数」原口径提请承接，本次调用实际带回来的东西统一记作 '
         source = BOOT.replace('    本轮按 交付结论', clock + '首次;\n' + clock + '再次;\n    本轮按 交付结论')
