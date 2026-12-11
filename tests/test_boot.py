@@ -28,10 +28,10 @@ class BootTargetTests(unittest.TestCase):
                 run.return_value.returncode = 0
                 native("", folder, QEMU, folder, rv64i=True)
                 args = run.call_args.args[0]
-                self.assertIn("target-feature=-m,-a,-c", args)
+                self.assertIn("target-feature=-m,-a,-c,-zca,-zaamo,-zalrsc", args)
                 self.assertIn("link-arg=--no-relax", args)
                 native("", folder, QEMU, folder)
-                self.assertNotIn("target-feature=-m,-a,-c", run.call_args.args[0])
+                self.assertNotIn("target-feature=-m,-a,-c,-zca,-zaamo,-zalrsc", run.call_args.args[0])
 
     def test_byte_primitives(self):
         code = translate(BOOT, QEMU)

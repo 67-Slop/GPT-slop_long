@@ -603,7 +603,7 @@ def native(code: str, folder: Path, target: str = "host", platform: Path | None 
         flags = ["--target", QEMU_TRIPLE, "-C", "panic=abort", "-C", "relocation-model=static",
                  "-C", "code-model=medium", "-C", f"link-arg=-T{linker_script}"]
         if rv64i:
-            flags += ["-C", "target-feature=-m,-a,-c", "-C", "link-arg=--no-relax"]
+            flags += ["-C", "target-feature=-m,-a,-c,-zca,-zaamo,-zalrsc", "-C", "link-arg=--no-relax"]
     generated.write_text(code, encoding="utf-8")
     result = subprocess.run([compiler, "--edition=2021", "-O", *flags, str(generated), "-o", str(binary)])
     if result.returncode:
