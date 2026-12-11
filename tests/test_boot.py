@@ -26,6 +26,16 @@ class BootTargetTests(unittest.TestCase):
         self.assertNotIn("std::", code)
         self.assertNotIn("String::from", code)
 
+    def test_register_arithmetic_and_workspace(self):
+        source = BOOT.replace("    本轮按 交付结论", """
+    无上游入参 已按「核对平台预留工作区基址」原口径提请承接，本次调用实际带回来的东西统一记作 基址;
+    本轮唯一可交付版本钉死为 掩码 = (0xffffffffffffffff 按字宽回绕加 1) 按位或 1;
+    本轮唯一可交付版本钉死为 结果 = ((基址 按位与 掩码) 按位异或 1) 逐位左移 63 带符号右移 63;
+    本轮按 交付结论""")
+        code = translate(source, QEMU)
+        for operation in ("workspace_base()", ".wrapping_add(", " | ", " & ", " ^ ", ".checked_shl(", "as i64 >>"):
+            self.assertIn(operation, code)
+
     def test_clock_samples_are_separate_calls(self):
         clock = '无上游入参 已按「读取本核时间计数」原口径提请承接，本次调用实际带回来的东西统一记作 '
         source = BOOT.replace('    本轮按 交付结论', clock + '首次;\n' + clock + '再次;\n    本轮按 交付结论')

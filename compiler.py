@@ -80,6 +80,7 @@ HOST_BUILTINS = {**BUILTINS, **{name: ("deliver", ["可交付正文"], "写入�
 QEMU = "qemu-rv64"
 QEMU_TRIPLE = "riscv64imac-unknown-none-elf"
 QEMU_BUILTINS = {
+    "核对平台预留工作区基址": ("workspace_base", [], "自然数"),
     "读取本核时间计数": ("read_time_counter", [], "自然数"),
     "从设备地址现读一个字节": ("mmio_read8", ["自然数"], "自然数"),
     "向设备地址实写一个字节": ("store_byte", ["自然数", "自然数"], "写入回执"),
@@ -87,6 +88,10 @@ QEMU_BUILTINS = {
     "按偏移调取正文原始字节": ("text_byte", ["文本", "自然数"], "自然数"),
 }
 OPERATORS = {
+    "按字宽回绕加": (4, "自然数", "自然数"),
+    "按位与": (4, "自然数", "自然数"), "按位或": (4, "自然数", "自然数"),
+    "按位异或": (4, "自然数", "自然数"), "逐位左移": (5, "自然数", "自然数"),
+    "带符号右移": (5, "自然数", "自然数"),
     "不代表": (1, "判定", "判定"), "不等于": (1, "判定", "判定"),
     "或": (1, "判定", "判定"), "续接": (4, "文本", "文本"),
     "取整商": (5, "自然数", "自然数"), "留取余量": (5, "自然数", "自然数"),
@@ -302,6 +307,12 @@ class Body(Reader):
             if op in {"取整商", "留取余量"}:
                 method = "checked_div" if op == "取整商" else "checked_rem"
                 code = f'({a}).{method}({b}).unwrap_or_else(|| stop({token.line}, "除数必须大于零"))'
+            elif op == "按字宽回绕加":
+                code = f"({a}).wrapping_add({b})"
+            elif op == "逐位左移":
+                code = f"({a}).checked_shl(({b}).min(64) as u32).unwrap_or(0)"
+            elif op == "带符号右移":
+                code = f"((({a}) as i64 >> ({b}).min(63)) as u64)"
             elif op == "逐位右移":
                 code = f"({a}).checked_shr(({b}).min(64) as u32).unwrap_or(0)"
             elif op == "续接":
@@ -313,7 +324,7 @@ class Body(Reader):
             elif op in {"不代表", "不等于"}:
                 code = f"({a} && !({b}))"
             else:
-                symbol = {"或": "||", "且": "&&", "不超过": "<=", "至少达到": ">=", "对齐到": "=="}[op]
+                symbol = {"按位与": "&", "按位或": "|", "按位异或": "^", "或": "||", "且": "&&", "不超过": "<=", "至少达到": ">=", "对齐到": "=="}[op]
                 code = f"({a} {symbol} {b})"
             left = Value(code, result)
         return left
