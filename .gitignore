@@ -2,3 +2,4 @@ __pycache__/
 *.py[cod]
 /examples/hello
 /examples/factorial
+/tetris

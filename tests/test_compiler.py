@@ -40,6 +40,16 @@ class CompilerTests(unittest.TestCase):
             with self.subTest(reason=reason), self.assertRaisesRegex(CompileError, reason):
                 translate(source)
 
+    def test_interactive_language_contracts(self):
+        translate("内建口径 「接管本次交互终端」() -> 判定;" + entry(OK))
+        for source, reason in [
+            ("本轮唯一可交付版本钉死为 值 = 0; 将本轮口径更新为 值 = 1;", "可变|滚动复核"),
+            ('本轮允许滚动复核的是 值 = 0; 将本轮口径更新为 值 = "零";', "需要自然数"),
+            ("只要下列依据仍然成立，3 {}", "需要判定"),
+        ]:
+            with self.subTest(source=source), self.assertRaisesRegex(CompileError, reason):
+                translate(entry(source + OK))
+
     def test_error_location(self):
         with self.assertRaisesRegex(CompileError, r"^2:4:"):
             translate(entry("   未绑定 已按「未知」"))

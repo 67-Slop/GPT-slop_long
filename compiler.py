@@ -52,7 +52,7 @@ def tokenize(source: str) -> list[Token]:
     return tokens + [Token("<EOF>", len(lines), len(source) - lines[-1] + 1, "end")]
 
 
-TYPES = {"自然数": "u64", "文本": "String", "判定": "bool", "写入回执": "Receipt", "交付结论": "Outcome"}
+TYPES = {"台账": "Ledger", "自然数": "u64", "文本": "String", "判定": "bool", "写入回执": "Receipt", "交付结论": "Outcome"}
 OUTCOMES = {
     "写入失败": "Failed", "调用已闭环但正文落点待核实": "Unknown",
     "终端侧已交付且用户侧不代签": "Written", "用户已读": "Read",
@@ -63,8 +63,24 @@ FACTS = {
     "用户本人已经看见": "read", "写入侧已明确退回": "failed",
 }
 OUTPUT = {"终端输出", "把这句原样递到终端，落屏情况以写入侧回执为准"}
+# Host operations are general-purpose. Games own their board, rules and rendering.
+BUILTINS = {
+    "新开等长空白台账": ("new_ledger", ["自然数"], "台账"),
+    "留存一份独立快照": ("copy_ledger", ["台账"], "台账"),
+    "按位调取已登记数值": ("get_cell", ["台账", "自然数"], "自然数"),
+    "按位更新台账并交回实值": ("set_cell", ["台账", "自然数", "自然数"], "自然数"),
+    "将账面数值转成可见正文": ("number_text", ["自然数"], "文本"),
+    "在上限之内抽取一个序号": ("sample", ["自然数"], "自然数"),
+    "接管本次交互终端": ("term_open", [], "判定"),
+    "限时等候下一份按键回执": ("term_key", ["自然数"], "自然数"),
+    "调取单调时钟毫秒读数": ("elapsed_ms", [], "自然数"),
+    "将整帧正文同步到终端": ("term_frame", ["文本"], "判定"),
+}
 OPERATORS = {
     "不代表": (1, "判定", "判定"), "不等于": (1, "判定", "判定"),
+    "或": (1, "判定", "判定"), "续接": (4, "文本", "文本"),
+    "取整商": (5, "自然数", "自然数"), "留取余量": (5, "自然数", "自然数"),
+    "逐位右移": (5, "自然数", "自然数"),
     "且": (2, "判定", "判定"), "不超过": (3, "自然数", "判定"),
     "至少达到": (3, "自然数", "判定"), "对齐到": (3, "自然数", "判定"),
     "往下回撤": (4, "自然数", "自然数"), "往上追加": (4, "自然数", "自然数"),
@@ -129,15 +145,19 @@ def declarations(tokens: list[Token]) -> dict[str, Function]:
         if reader.take("内建口径"):
             token = reader.name("quoted")
             name = token.value[1:-1]
-            if name not in OUTPUT or name in declared_builtins:
+            if name in declared_builtins or (name not in OUTPUT and name not in BUILTINS):
                 raise token.error("当前标准库无法签收这项内建声明")
+            params, result = (["可交付正文"], "写入回执") if name in OUTPUT else BUILTINS[name][1:]
             reader.want("(")
-            reader.name()
-            reader.want(":")
-            reader.want("可交付正文")
+            for index, typ in enumerate(params):
+                if index:
+                    reader.want(",")
+                reader.name()
+                reader.want(":")
+                reader.want(typ)
             reader.want(")")
             reader.want("->")
-            reader.want("写入回执")
+            reader.want(result)
             reader.want(";")
             declared_builtins.add(name)
             continue
@@ -146,7 +166,7 @@ def declarations(tokens: list[Token]) -> dict[str, Function]:
             reader.want("口径")
         token = reader.name("quoted")
         name = token.value[1:-1]
-        if name in functions or name in OUTPUT:
+        if name in functions or name in OUTPUT or name in BUILTINS:
             raise token.error("同一口径已有承接方，重复声明无法核验")
         reader.want("(")
         params = []
@@ -203,6 +223,7 @@ class Body(Reader):
         self.functions = functions
         self.scopes: list[dict[str, Value]] = [{}]
         self.count = 0
+        self.mutable: set[str] = set()
         self.facts: list[Value] = []
         self.lines: list[str] = []
 
@@ -258,18 +279,35 @@ class Body(Reader):
             b = self.expression(prec + 1).require(operand, token).code
             op = token.value
             checked = {"往下回撤": "checked_sub", "往上追加": "checked_add", "按份归集": "checked_mul"}
-            if op in checked:
+            if op in {"取整商", "留取余量"}:
+                method = "checked_div" if op == "取整商" else "checked_rem"
+                code = f'({a}).{method}({b}).unwrap_or_else(|| stop({token.line}, "除数必须大于零"))'
+            elif op == "逐位右移":
+                code = f"({a}).checked_shr(({b}).min(64) as u32).unwrap_or(0)"
+            elif op == "续接":
+                code = f"({a} + &{b})"
+            elif op in checked:
                 code = f'({a}).{checked[op]}({b}).unwrap_or_else(|| stop({token.line}, "数值已超出自然数可交付范围"))'
             elif op in {"不代表", "不等于"}:
                 code = f"({a} && !({b}))"
             else:
-                symbol = {"且": "&&", "不超过": "<=", "至少达到": ">=", "对齐到": "=="}[op]
+                symbol = {"或": "||", "且": "&&", "不超过": "<=", "至少达到": ">=", "对齐到": "=="}[op]
                 code = f"({a} {symbol} {b})"
             left = Value(code, result)
         return left
 
     def declare(self, name: Token, value: Value) -> None:
         self.lines.append(f"let {self.bind(name, value.type)} = {value.code};")
+
+    def revise(self) -> None:
+        token = self.name()
+        binding = next((s[token.value] for s in reversed(self.scopes) if token.value in s), None)
+        if binding is None or binding.code not in self.mutable:
+            raise token.error("需要一项允许滚动复核的绑定")
+        self.want("=")
+        value = self.expression().require(binding.type, token)
+        self.want(";")
+        self.lines.append(f"{binding.code} = {value.code};")
 
     def call(self) -> None:
         args = []
@@ -289,6 +327,12 @@ class Body(Reader):
             if len(args) != 1 or args[0].type not in {"文本", "自然数"}:
                 raise target.error("终端输出只接收一份文本或自然数")
             value = Value(f"deliver({args[0].code})", "写入回执")
+        elif name in BUILTINS:
+            symbol, params, typ = BUILTINS[name]
+            if len(args) != len(params):
+                raise target.error(f"此口径需要 {len(params)} 项入参")
+            codes = [arg.require(t, target).code for arg, t in zip(args, params)]
+            value = Value(f"{symbol}({', '.join(codes)})", typ)
         else:
             if name not in self.functions:
                 raise target.error("被提请承接的口径没有声明")
@@ -347,6 +391,23 @@ class Body(Reader):
                 self.want("=")
                 self.declare(name, self.expression())
                 self.want(";")
+            elif self.take("本轮允许滚动复核的是"):
+                name = self.name()
+                self.want("=")
+                value = self.expression()
+                self.want(";")
+                symbol = self.bind(name, value.type)
+                self.mutable.add(symbol)
+                self.lines.append(f"let mut {symbol} = {value.code};")
+            elif self.take("将本轮口径更新为"):
+                self.revise()
+            elif self.take("只要下列依据仍然成立"):
+                self.want(",")
+                test = self.expression().require("判定", token)
+                returned = test.code == "true"
+                self.lines.append("loop {" if returned else f"while {test.code} {{")
+                self.block()
+                self.lines.append("}")
             elif self.take("需要注意的是"):
                 self.want(",")
                 test = self.expression().require("判定", token)
@@ -396,7 +457,9 @@ fn deliver(value: impl std::fmt::Display) -> Receipt {
 enum Outcome { Written, Read, Failed, Unknown }
 
 fn stop(line: usize, reason: &str) -> ! {
-    eprintln!("[FAILED] 第 {line} 行：{reason}");
+    restore_host();
+    if line == 0 { eprintln!("[FAILED] {reason}"); }
+    else { eprintln!("[FAILED] 第 {line} 行：{reason}"); }
     std::process::exit(2)
 }
 """
@@ -404,12 +467,21 @@ fn stop(line: usize, reason: &str) -> ! {
 
 def translate(source: str) -> str:
     functions = declarations(tokenize(source))
-    chunks = [RUNTIME, *(Body(fn, functions).compile() for fn in functions.values())]
+    chunks = [RUNTIME]
+    uses_library = any(
+        fn.result == "台账" or any(t == "台账" for _, t in fn.params) or
+        any(t.kind == "quoted" and t.value[1:-1] in BUILTINS for t in fn.body)
+        for fn in functions.values()
+    )
+    chunks.append(Path(__file__).with_name("interactive.rs").read_text(encoding="utf-8")
+                  if uses_library else "fn restore_host() {}")
+    chunks.extend(Body(fn, functions).compile() for fn in functions.values())
     entry = next(fn.symbol for fn in functions.values() if fn.entry)
     chunks.append(f"""fn main() {{
         let status = match {entry}() {{
             Outcome::Written | Outcome::Read => 0, Outcome::Failed => 1, Outcome::Unknown => 2
         }};
+        restore_host();
         std::process::exit(status)
     }}""")
     return "\n".join(chunks)
