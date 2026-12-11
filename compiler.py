@@ -79,7 +79,6 @@ BUILTINS = {
 HOST_BUILTINS = {**BUILTINS, **{name: ("deliver", ["可交付正文"], "写入回执") for name in OUTPUT}}
 QEMU = "qemu-rv64"
 QEMU_TRIPLE = "riscv64imac-unknown-none-elf"
-QEMU_DIR = Path(__file__).resolve().parent / "targets" / QEMU
 QEMU_BUILTINS = {"将正文逐字节递交启动串口": ("uart_line", ["文本"], "写入回执")}
 OPERATORS = {
     "不代表": (1, "判定", "判定"), "不等于": (1, "判定", "判定"),
@@ -492,7 +491,6 @@ def translate(source: str, target: str = "host") -> str:
     entry = next(fn.symbol for fn in functions.values() if fn.entry)
     if target == QEMU:
         return "\n".join([
-            (QEMU_DIR / "runtime.rs").read_text(encoding="utf-8"),
             *(Body(fn, functions, target).compile() for fn in functions.values()),
             f'#[no_mangle] pub extern "C" fn long_kernel_entry() -> ! {{ let _ = {entry}(); park() }}',
         ])
@@ -515,17 +513,23 @@ def translate(source: str, target: str = "host") -> str:
     return "\n".join(chunks)
 
 
-def native(code: str, folder: Path, target: str = "host") -> Path:
+def native(code: str, folder: Path, target: str = "host", platform: Path | None = None) -> Path:
     compiler = shutil.which("rustc")
     if compiler is None:
         raise CompileError("原生编译需要 PATH 中可用的 rustc")
     generated = folder / "program.rs"
-    generated.write_text(code, encoding="utf-8")
     binary = folder / "program"
     flags = []
     if target == QEMU:
+        if platform is None:
+            raise CompileError("qemu-rv64 构建需要内核项目的平台目录")
+        linker_script = (platform / "kernel.ld").resolve()
+        if not linker_script.is_file():
+            raise CompileError(f"找不到链接脚本 {linker_script}")
+        code = (platform / "runtime.rs").read_text(encoding="utf-8") + "\n" + code
         flags = ["--target", QEMU_TRIPLE, "-C", "panic=abort", "-C", "relocation-model=static",
-                 "-C", "code-model=medium", "-C", f"link-arg=-T{QEMU_DIR / 'kernel.ld'}"]
+                 "-C", "code-model=medium", "-C", f"link-arg=-T{linker_script}"]
+    generated.write_text(code, encoding="utf-8")
     result = subprocess.run([compiler, "--edition=2021", "-O", *flags, str(generated), "-o", str(binary)])
     if result.returncode:
         raise CompileError("原生后端未形成产物，详见 rustc 诊断")
@@ -541,6 +545,7 @@ def main() -> int:
         if name in {"check", "build"}:
             sub.add_argument("--target", choices=("host", QEMU), default="host")
         if name == "build":
+            sub.add_argument("--platform-dir", type=Path, help="qemu-rv64 平台文件目录，默认在源码旁的 platform/")
             sub.add_argument("-o", "--output", type=Path)
     args = parser.parse_args()
     source = args.source
@@ -552,11 +557,14 @@ def main() -> int:
         if args.command == "run":
             with tempfile.TemporaryDirectory(prefix="long-bin-") as tmp:
                 return subprocess.run([native(code, Path(tmp))]).returncode
+        if args.platform_dir is not None and target != QEMU:
+            raise CompileError("--platform-dir 仅适用于 qemu-rv64")
+        platform = args.platform_dir or source.parent / "platform"
         output = args.output or source.with_suffix(".elf" if target == QEMU else "")
         if output.resolve() in {source.resolve(), Path(__file__).resolve(), Path(sys.argv[0]).resolve()}:
             raise CompileError("输出路径与源码或编译器重合，请用 -o 单独指定产物")
         with tempfile.TemporaryDirectory(prefix=".long-bin-", dir=output.parent) as tmp:
-            binary = native(code, Path(tmp), target)
+            binary = native(code, Path(tmp), target, platform)
             os.replace(binary, output)
         return 0
     except (CompileError, OSError, UnicodeError) as exc:
