@@ -4,28 +4,47 @@ from compiler import CompileError, QEMU, translate
 
 
 BOOT = """
-内建口径 「将正文逐字节递交启动串口」(正文: 文本) -> 写入回执;
+内建口径 「从设备地址现读一个字节」(地址: 自然数) -> 自然数;
 入口口径 「测试入口」() -> 交付结论 {
-    "串口测试" 已按「将正文逐字节递交启动串口」原口径提请承接，本次调用实际带回来的东西统一记作 回执;
+    "龙" 已按「核对正文的字节总数」原口径提请承接，本次调用实际带回来的东西统一记作 长度;
+    "龙" 连同 0 已按「按偏移调取正文原始字节」原口径提请承接，本次调用实际带回来的东西统一记作 字节;
+    0x1005 已按「从设备地址现读一个字节」原口径提请承接，本次调用实际带回来的东西统一记作 状态;
+    0x1000 连同 字节 已按「向设备地址实写一个字节」原口径提请承接，本次调用实际带回来的东西统一记作 回执;
     本轮按 交付结论::终端侧已交付且用户侧不代签 原样交回上游
 }
 """
 
 
 class BootTargetTests(unittest.TestCase):
-    def test_uart_entry_uses_static_text(self):
+    def test_byte_primitives(self):
         code = translate(BOOT, QEMU)
         self.assertIn("fn long_kernel_entry()", code)
-        self.assertRegex(code, r'let v\d+ = uart_line\("')
-        self.assertNotIn("String::from", code)
+        self.assertIn("mmio_read8(0x1005u64)", code)
+        self.assertRegex(code, r"store_byte\(0x1000u64, v\d+\)")
+        self.assertIn('text_size("\\u{9f99}")', code)
+        self.assertIn('text_byte("\\u{9f99}", 0u64)', code)
         self.assertNotIn("std::", code)
+        self.assertNotIn("String::from", code)
 
-    def test_uart_is_target_specific(self):
+    def test_mmio_is_target_specific(self):
         with self.assertRaisesRegex(CompileError, "内建声明"):
             translate(BOOT)
 
     def test_dynamic_text_requires_host(self):
-        source = BOOT.replace('"串口测试"',
-                              '"首次" 续接 "发言"')
         with self.assertRaisesRegex(CompileError, "静态文本"):
-            translate(source, QEMU)
+            translate(BOOT.replace('"龙"', '"龙" 续接 "语"'), QEMU)
+
+    def test_hex_address_overflow(self):
+        with self.assertRaisesRegex(CompileError, "64 位"):
+            translate(BOOT.replace("0x1005", "0x10000000000000000"), QEMU)
+
+    def test_fault_reporting_hook(self):
+        hook = """
+        口径 「登记内核停驻原因」(原因: 文本) -> 写入回执 {
+            0x1000 连同 13 已按「向设备地址实写一个字节」原口径提请承接，本次调用实际带回来的东西统一记作 回执;
+            本轮按 回执 原样交回上游
+        }
+        """
+        self.assertIn("f1(reason)", translate(BOOT + hook, QEMU))
+        with self.assertRaisesRegex(CompileError, "停驻原因口径"):
+            translate(BOOT + hook.replace("原因: 文本", "原因: 自然数"), QEMU)

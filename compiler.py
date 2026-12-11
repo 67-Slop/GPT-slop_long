@@ -31,7 +31,7 @@ class Token:
 
 PATTERN = re.compile(
     r'(?P<space>\s+)|(?P<comment>//[^\n]*)|(?P<quoted>「[^「」\n]+」)|'
-    r'(?P<string>"(?:[^"\\\n]|\\[^\n])*")|(?P<number>[0-9]+)|'
+    r'(?P<string>"(?:[^"\\\n]|\\[^\n])*")|(?P<number>0[xX][0-9a-fA-F]+|[0-9]+)|'
     r'(?P<word>[^\W\d]\w*)|(?P<punct>->|=>|::|[{}():,，;；=])|(?P<bad>.)'
 )
 
@@ -79,7 +79,12 @@ BUILTINS = {
 HOST_BUILTINS = {**BUILTINS, **{name: ("deliver", ["可交付正文"], "写入回执") for name in OUTPUT}}
 QEMU = "qemu-rv64"
 QEMU_TRIPLE = "riscv64imac-unknown-none-elf"
-QEMU_BUILTINS = {"将正文逐字节递交启动串口": ("uart_line", ["文本"], "写入回执")}
+QEMU_BUILTINS = {
+    "从设备地址现读一个字节": ("mmio_read8", ["自然数"], "自然数"),
+    "向设备地址实写一个字节": ("store_byte", ["自然数", "自然数"], "写入回执"),
+    "核对正文的字节总数": ("text_size", ["文本"], "自然数"),
+    "按偏移调取正文原始字节": ("text_byte", ["文本", "自然数"], "自然数"),
+}
 OPERATORS = {
     "不代表": (1, "判定", "判定"), "不等于": (1, "判定", "判定"),
     "或": (1, "判定", "判定"), "续接": (4, "文本", "文本"),
@@ -245,6 +250,11 @@ class Body(Reader):
         token = self.pop()
         word = token.value
         if token.kind == "number":
+            if word.lower().startswith("0x"):
+                digits = word[2:].lstrip("0") or "0"
+                if len(digits) > 16:
+                    raise token.error("字面量超出自然数的 64 位承接范围")
+                return Value(f"0x{digits}u64", "自然数")
             digits = word.lstrip("0") or "0"
             if (len(digits), digits) > (20, "18446744073709551615"):
                 raise token.error("字面量超出自然数的 64 位承接范围")
@@ -486,11 +496,53 @@ fn stop(line: usize, reason: &str) -> ! {
 """
 
 
+# Language ABI shared by kernels using the RV64 backend.
+QEMU_SUPPORT = """
+#[derive(Clone, Copy)]
+struct Receipt { returned: bool, written: bool, failed: bool, read: bool }
+
+#[derive(Clone, Copy)]
+enum Outcome { Written, Read, Failed, Unknown }
+
+fn text_size(text: &str) -> u64 { text.len() as u64 }
+
+fn text_byte(text: &str, offset: u64) -> u64 {
+    match text.as_bytes().get(offset as usize) {
+        Some(&byte) => u64::from(byte),
+        None => stop(0, "正文偏移超出当前字节范围。"),
+    }
+}
+
+fn store_byte(address: u64, value: u64) -> Receipt {
+    let byte = u8::try_from(value).unwrap_or_else(|_| stop(0, "写入值超出一个字节。"));
+    mmio_write8(address, byte);
+    Receipt { returned: true, written: true, failed: false, read: false }
+}
+
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
+    stop(0, "内核异常，本轮交付到此为止。")
+}
+"""
+
+
 def translate(source: str, target: str = "host") -> str:
     functions = declarations(tokenize(source), QEMU_BUILTINS if target == QEMU else HOST_BUILTINS)
     entry = next(fn.symbol for fn in functions.values() if fn.entry)
     if target == QEMU:
+        fault = functions.get("登记内核停驻原因")
+        if fault and ([typ for _, typ in fault.params] != ["文本"] or fault.result != "写入回执"):
+            raise fault.token.error("停驻原因口径需要一份文本，交回写入回执")
+        report = ""
+        if fault:
+            report = f"""
+                use core::sync::atomic::{{AtomicBool, Ordering}};
+                static REPORTING: AtomicBool = AtomicBool::new(false);
+                if !REPORTING.swap(true, Ordering::Relaxed) {{ let _ = {fault.symbol}(reason); }}
+            """
         return "\n".join([
+            QEMU_SUPPORT,
+            f"fn stop(_: usize, reason: &'static str) -> ! {{ {report} park() }}",
             *(Body(fn, functions, target).compile() for fn in functions.values()),
             f'#[no_mangle] pub extern "C" fn long_kernel_entry() -> ! {{ let _ = {entry}(); park() }}',
         ])
