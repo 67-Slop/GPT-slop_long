@@ -1,0 +1,82 @@
+{
+  "name": "GPT-slop_long",
+  "scopeName": "source.gpt-slop-long",
+  "patterns": [
+    { "name": "comment.line.double-slash.long", "match": "//.*$" },
+    {
+      "name": "string.quoted.double.long",
+      "begin": "\"",
+      "end": "\"|$",
+      "patterns": [
+        { "name": "constant.character.escape.long", "match": "\\\\(?:[\"\\\\/bfnrt]|u[0-9a-fA-F]{4})" },
+        { "name": "invalid.illegal.escape.long", "match": "\\\\." }
+      ]
+    },
+    {
+      "match": "(「)([^「」\\n]+)(」)",
+      "captures": {
+        "1": { "name": "punctuation.definition.function.begin.long" },
+        "2": { "name": "entity.name.function.long" },
+        "3": { "name": "punctuation.definition.function.end.long" }
+      }
+    },
+    {
+      "name": "variable.parameter.long",
+      "match": "[^\\W\\d]\\w*(?=\\s*:(?!:))"
+    },
+    {
+      "name": "storage.type.function.long",
+      "match": "\\b(?:入口口径|内建口径|口径)\\b"
+    },
+    {
+      "name": "storage.modifier.long",
+      "match": "\\b(?:本轮唯一可交付版本钉死为|本轮允许滚动复核的是|将本轮口径更新为)\\b"
+    },
+    {
+      "name": "keyword.control.conditional.long",
+      "match": "\\b(?:需要注意的是|其余情形按原路径继续承接|关于|剩下的情况兜到这里)\\b"
+    },
+    { "name": "keyword.control.loop.long", "match": "\\b只要下列依据仍然成立\\b" },
+    { "name": "keyword.control.return.long", "match": "\\b本轮按\\b" },
+    { "name": "keyword.control.call.long", "match": "\\b已按\\b" },
+    {
+      "name": "punctuation.separator.phrase.long",
+      "match": "\\b(?:原口径提请承接|本次调用实际带回来的东西统一记作|原样交回上游|完成度报到哪一层|取决于证据实际走到哪一层|连同)\\b"
+    },
+    {
+      "name": "keyword.operator.logical.long",
+      "match": "\\b(?:不代表|不等于|或|且)\\b"
+    },
+    {
+      "name": "keyword.operator.comparison.long",
+      "match": "\\b(?:不超过|至少达到|对齐到)\\b"
+    },
+    {
+      "name": "keyword.operator.arithmetic.long",
+      "match": "\\b(?:按字宽回绕加|往下回撤|往上追加|按份归集|取整商|留取余量|续接)\\b"
+    },
+    {
+      "name": "keyword.operator.bitwise.long",
+      "match": "\\b(?:按位与|按位或|按位异或|逐位左移|逐位右移|带符号右移)\\b"
+    },
+    {
+      "name": "entity.name.type.long",
+      "match": "\\b(?:台账|自然数|文本|判定|写入回执|交付结论|可交付正文)\\b"
+    },
+    {
+      "name": "constant.language.long",
+      "match": "\\b(?:已坐实|尚无实据|无上游入参|调用已经走完|正文已经写进去|用户本人已经看见|写入侧已明确退回)\\b"
+    },
+    {
+      "name": "variable.other.constant.enum.long",
+      "match": "\\b(?:写入失败|调用已闭环但正文落点待核实|终端侧已交付且用户侧不代签|用户已读|回执不足以支撑进一步表述)\\b"
+    },
+    { "name": "constant.numeric.hex.long", "match": "0[xX][0-9a-fA-F]+" },
+    { "name": "constant.numeric.decimal.long", "match": "[0-9]+" },
+    { "name": "keyword.operator.long", "match": "->|=>|::|=" },
+    { "name": "punctuation.separator.long", "match": "[，,；;:]" },
+    { "name": "punctuation.section.block.long", "match": "[{}]" },
+    { "name": "punctuation.section.parens.long", "match": "[()]" },
+    { "name": "variable.other.readwrite.long", "match": "[^\\W\\d]\\w*" }
+  ]
+}

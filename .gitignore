@@ -5,3 +5,6 @@ __pycache__/
 /tetris
 /boot.elf
 /examples/boot.elf
+
+/editors/vscode/node_modules/
+/editors/vscode/*.vsix

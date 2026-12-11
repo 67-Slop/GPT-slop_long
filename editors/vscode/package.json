@@ -1,0 +1,32 @@
+{
+  "name": "gpt-slop-long",
+  "displayName": "GPT-slop_long 龙语",
+  "description": "为 .long 源码提供语法高亮、括号配对和行注释。",
+  "publisher": "gpt-slop-long",
+  "version": "0.1.0",
+  "engines": { "vscode": "^1.80.0" },
+  "categories": ["Programming Languages"],
+  "files": ["language-configuration.json", "syntaxes/*.tmLanguage.json"],
+  "contributes": {
+    "languages": [{
+      "id": "gpt-slop-long",
+      "aliases": ["GPT-slop_long", "龙语"],
+      "extensions": [".long"],
+      "configuration": "./language-configuration.json"
+    }],
+    "grammars": [{
+      "language": "gpt-slop-long",
+      "scopeName": "source.gpt-slop-long",
+      "path": "./syntaxes/long.tmLanguage.json"
+    }]
+  },
+  "scripts": {
+    "test": "node --test grammar.test.cjs",
+    "package": "vsce package --no-dependencies --allow-missing-repository --skip-license"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "3.9.2",
+    "vscode-oniguruma": "2.0.1",
+    "vscode-textmate": "9.4.1"
+  }
+}

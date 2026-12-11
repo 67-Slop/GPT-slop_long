@@ -16,6 +16,19 @@ GPT-slop_long 是一门用中文工作汇报写程序的静态类型语言。编
 
 [HelloWorld](examples/hello.long) 输出 `HelloWorld`。[递归阶乘](examples/factorial.long) 输出 `120`。
 
+## VS Code 语法高亮
+
+安装[龙语扩展](editors/vscode)后，VS Code 会自动识别 `.long` 文件。颜色跟随当前主题，支持 `「」` 配对和 `//` 行注释。
+
+在仓库根目录运行以下命令打包并安装扩展。
+
+```sh
+cd editors/vscode
+npm install --no-package-lock
+npm run package
+code --install-extension ./gpt-slop-long-0.1.0.vsix
+```
+
 ## QEMU 内核
 
 开机示例和构建入口位于独立项目 `GPT-slop_long-kernel`。在该项目目录执行 `make` 构建，`make run` 启动。编译器提供 `qemu-rv64` 目标，内核项目提供 `platform/runtime.rs` 和 `platform/kernel.ld`。构建内层客机时可加 `--rv64i`，将代码生成限制为基础整数指令并关闭链接器松弛。
