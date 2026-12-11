@@ -76,6 +76,11 @@ BUILTINS = {
     "调取单调时钟毫秒读数": ("elapsed_ms", [], "自然数"),
     "将整帧正文同步到终端": ("term_frame", ["文本"], "判定"),
 }
+HOST_BUILTINS = {**BUILTINS, **{name: ("deliver", ["可交付正文"], "写入回执") for name in OUTPUT}}
+QEMU = "qemu-rv64"
+QEMU_TRIPLE = "riscv64imac-unknown-none-elf"
+QEMU_DIR = Path(__file__).resolve().parent / "targets" / QEMU
+QEMU_BUILTINS = {"将正文逐字节递交启动串口": ("uart_line", ["文本"], "写入回执")}
 OPERATORS = {
     "不代表": (1, "判定", "判定"), "不等于": (1, "判定", "判定"),
     "或": (1, "判定", "判定"), "续接": (4, "文本", "文本"),
@@ -136,7 +141,7 @@ class Function:
     entry: bool
 
 
-def declarations(tokens: list[Token]) -> dict[str, Function]:
+def declarations(tokens: list[Token], builtins: dict = HOST_BUILTINS) -> dict[str, Function]:
     reader = Reader(tokens)
     functions: dict[str, Function] = {}
     entry = False
@@ -145,9 +150,9 @@ def declarations(tokens: list[Token]) -> dict[str, Function]:
         if reader.take("内建口径"):
             token = reader.name("quoted")
             name = token.value[1:-1]
-            if name in declared_builtins or (name not in OUTPUT and name not in BUILTINS):
+            if name in declared_builtins or name not in builtins:
                 raise token.error("当前标准库无法签收这项内建声明")
-            params, result = (["可交付正文"], "写入回执") if name in OUTPUT else BUILTINS[name][1:]
+            params, result = builtins[name][1:]
             reader.want("(")
             for index, typ in enumerate(params):
                 if index:
@@ -166,7 +171,7 @@ def declarations(tokens: list[Token]) -> dict[str, Function]:
             reader.want("口径")
         token = reader.name("quoted")
         name = token.value[1:-1]
-        if name in functions or name in OUTPUT or name in BUILTINS:
+        if name in functions or name in builtins:
             raise token.error("同一口径已有承接方，重复声明无法核验")
         reader.want("(")
         params = []
@@ -217,8 +222,10 @@ def rust_string(token: Token) -> str:
 
 
 class Body(Reader):
-    def __init__(self, fn: Function, functions: dict[str, Function]):
+    def __init__(self, fn: Function, functions: dict[str, Function], target: str = "host"):
         super().__init__(fn.body)
+        self.bare = target == QEMU
+        self.builtins = QEMU_BUILTINS if self.bare else HOST_BUILTINS
         self.fn = fn
         self.functions = functions
         self.scopes: list[dict[str, Value]] = [{}]
@@ -244,7 +251,8 @@ class Body(Reader):
                 raise token.error("字面量超出自然数的 64 位承接范围")
             return Value(digits + "u64", "自然数")
         if token.kind == "string":
-            return Value(f"String::from({rust_string(token)})", "文本")
+            literal = rust_string(token)
+            return Value(literal if self.bare else f"String::from({literal})", "文本")
         if word == "(":
             result = self.expression()
             self.want(")")
@@ -264,6 +272,8 @@ class Body(Reader):
         for scope in reversed(self.scopes):
             if word in scope:
                 value = scope[word]
+                if self.bare:
+                    return value
                 return Value(f"{value.code}.clone()", value.type)
         raise token.error(f"没有证据表明 {word!r} 已经绑定到当前作用域")
 
@@ -285,6 +295,8 @@ class Body(Reader):
             elif op == "逐位右移":
                 code = f"({a}).checked_shr(({b}).min(64) as u32).unwrap_or(0)"
             elif op == "续接":
+                if self.bare:
+                    raise token.error("启动目标只支持静态文本")
                 code = f"({a} + &{b})"
             elif op in checked:
                 code = f'({a}).{checked[op]}({b}).unwrap_or_else(|| stop({token.line}, "数值已超出自然数可交付范围"))'
@@ -323,15 +335,18 @@ class Body(Reader):
         self.want("本次调用实际带回来的东西统一记作")
         binding = self.name()
         self.want(";")
-        if name in OUTPUT:
-            if len(args) != 1 or args[0].type not in {"文本", "自然数"}:
-                raise target.error("终端输出只接收一份文本或自然数")
-            value = Value(f"deliver({args[0].code})", "写入回执")
-        elif name in BUILTINS:
-            symbol, params, typ = BUILTINS[name]
+        if name in self.builtins:
+            symbol, params, typ = self.builtins[name]
             if len(args) != len(params):
                 raise target.error(f"此口径需要 {len(params)} 项入参")
-            codes = [arg.require(t, target).code for arg, t in zip(args, params)]
+            codes = []
+            for arg, param in zip(args, params):
+                if param == "可交付正文":
+                    if arg.type not in {"文本", "自然数"}:
+                        raise target.error("终端输出只接收一份文本或自然数")
+                else:
+                    arg.require(param, target)
+                codes.append(arg.code)
             value = Value(f"{symbol}({', '.join(codes)})", typ)
         else:
             if name not in self.functions:
@@ -431,9 +446,16 @@ class Body(Reader):
                 self.call()
         return returned
 
+    def rust_type(self, typ: str) -> str:
+        if self.bare and typ == "台账":
+            raise self.fn.token.error("启动目标没有台账存储")
+        if self.bare and typ == "文本":
+            return "&'static str"
+        return TYPES[typ]
+
     def compile(self) -> str:
-        params = [f"{self.bind(token, typ)}: {TYPES[typ]}" for token, typ in self.fn.params]
-        self.lines.append(f"fn {self.fn.symbol}({', '.join(params)}) -> {TYPES[self.fn.result]} {{")
+        params = [f"{self.bind(token, typ)}: {self.rust_type(typ)}" for token, typ in self.fn.params]
+        self.lines.append(f"fn {self.fn.symbol}({', '.join(params)}) -> {self.rust_type(self.fn.result)} {{")
         if not self.statements():
             raise self.fn.token.error("存在走到块尾仍未交付返回值的路径")
         self.lines.append("}")
@@ -465,8 +487,15 @@ fn stop(line: usize, reason: &str) -> ! {
 """
 
 
-def translate(source: str) -> str:
-    functions = declarations(tokenize(source))
+def translate(source: str, target: str = "host") -> str:
+    functions = declarations(tokenize(source), QEMU_BUILTINS if target == QEMU else HOST_BUILTINS)
+    entry = next(fn.symbol for fn in functions.values() if fn.entry)
+    if target == QEMU:
+        return "\n".join([
+            (QEMU_DIR / "runtime.rs").read_text(encoding="utf-8"),
+            *(Body(fn, functions, target).compile() for fn in functions.values()),
+            f'#[no_mangle] pub extern "C" fn long_kernel_entry() -> ! {{ let _ = {entry}(); park() }}',
+        ])
     chunks = [RUNTIME]
     uses_library = any(
         fn.result == "台账" or any(t == "台账" for _, t in fn.params) or
@@ -476,7 +505,6 @@ def translate(source: str) -> str:
     chunks.append(Path(__file__).with_name("interactive.rs").read_text(encoding="utf-8")
                   if uses_library else "fn restore_host() {}")
     chunks.extend(Body(fn, functions).compile() for fn in functions.values())
-    entry = next(fn.symbol for fn in functions.values() if fn.entry)
     chunks.append(f"""fn main() {{
         let status = match {entry}() {{
             Outcome::Written | Outcome::Read => 0, Outcome::Failed => 1, Outcome::Unknown => 2
@@ -487,14 +515,18 @@ def translate(source: str) -> str:
     return "\n".join(chunks)
 
 
-def native(code: str, folder: Path) -> Path:
+def native(code: str, folder: Path, target: str = "host") -> Path:
     compiler = shutil.which("rustc")
     if compiler is None:
         raise CompileError("原生编译需要 PATH 中可用的 rustc")
     generated = folder / "program.rs"
     generated.write_text(code, encoding="utf-8")
     binary = folder / "program"
-    result = subprocess.run([compiler, "--edition=2021", "-O", str(generated), "-o", str(binary)])
+    flags = []
+    if target == QEMU:
+        flags = ["--target", QEMU_TRIPLE, "-C", "panic=abort", "-C", "relocation-model=static",
+                 "-C", "code-model=medium", "-C", f"link-arg=-T{QEMU_DIR / 'kernel.ld'}"]
+    result = subprocess.run([compiler, "--edition=2021", "-O", *flags, str(generated), "-o", str(binary)])
     if result.returncode:
         raise CompileError("原生后端未形成产物，详见 rustc 诊断")
     return binary
@@ -503,25 +535,28 @@ def native(code: str, folder: Path) -> Path:
 def main() -> int:
     parser = argparse.ArgumentParser(prog="long_bin", description="GPT-slop_long 原生编译器")
     commands = parser.add_subparsers(dest="command", required=True)
-    for name, help_text in [("check", "核验语法、类型与返回路径"), ("run", "编译并运行"), ("build", "生成本机可执行文件")]:
+    for name, help_text in [("check", "核验语法、类型与返回路径"), ("run", "编译并运行"), ("build", "生成目标可执行文件")]:
         sub = commands.add_parser(name, help=help_text)
         sub.add_argument("source", type=Path)
+        if name in {"check", "build"}:
+            sub.add_argument("--target", choices=("host", QEMU), default="host")
         if name == "build":
             sub.add_argument("-o", "--output", type=Path)
     args = parser.parse_args()
     source = args.source
     try:
-        code = translate(source.read_text(encoding="utf-8"))
+        target = getattr(args, "target", "host")
+        code = translate(source.read_text(encoding="utf-8"), target)
         if args.command == "check":
             return 0
         if args.command == "run":
             with tempfile.TemporaryDirectory(prefix="long-bin-") as tmp:
                 return subprocess.run([native(code, Path(tmp))]).returncode
-        output = args.output or source.with_suffix("")
+        output = args.output or source.with_suffix(".elf" if target == QEMU else "")
         if output.resolve() in {source.resolve(), Path(__file__).resolve(), Path(sys.argv[0]).resolve()}:
             raise CompileError("输出路径与源码或编译器重合，请用 -o 单独指定产物")
         with tempfile.TemporaryDirectory(prefix=".long-bin-", dir=output.parent) as tmp:
-            binary = native(code, Path(tmp))
+            binary = native(code, Path(tmp), target)
             os.replace(binary, output)
         return 0
     except (CompileError, OSError, UnicodeError) as exc:

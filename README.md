@@ -16,6 +16,32 @@ GPT-slop_long 是一门用中文工作汇报写程序的静态类型语言。编
 
 [HelloWorld](examples/hello.long) 输出 `HelloWorld`。[递归阶乘](examples/factorial.long) 输出 `120`。
 
+## QEMU 串口开机
+
+[boot.long](examples/boot.long) 是单核 RV64 开机示例。OpenSBI 将控制权交给位于 `0x80200000` 的入口，启动代码设置栈、清零 BSS，再执行龙语入口。Rust 运行时向 UART0 逐字节写入 UTF-8 正文和换行。机器与串口地址见 [QEMU virt 文档](https://www.qemu.org/docs/master/system/riscv/virt.html)和[设备地址表](https://github.com/qemu/qemu/blob/master/hw/riscv/virt.c)。
+
+在 Ubuntu 26.04 安装首次构建所需的工具：
+
+```sh
+rustup target add riscv64imac-unknown-none-elf
+sudo apt install qemu-system-riscv
+```
+
+在项目根目录构建并启动：
+
+```sh
+./long_bin build --target qemu-rv64 examples/boot.long -o boot.elf
+qemu-system-riscv64 -machine virt -smp 1 -m 128M -nographic -bios default -kernel boot.elf
+```
+
+预期在固件启动信息后看到内核的第一行：
+
+```text
+本核已取得发言权。需要注意的是，能开口不代表具备调度能力。
+```
+
+打印后 CPU 停驻。按 `Ctrl+A`，松开后按 `X` 退出 QEMU。
+
 ## 终端俄罗斯方块
 
 在支持 ANSI 颜色的 Linux 终端运行 [tetris.long](examples/tetris.long)。建议窗口至少 50 列、22 行，运行环境需要 `stty`。
