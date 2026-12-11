@@ -80,6 +80,7 @@ HOST_BUILTINS = {**BUILTINS, **{name: ("deliver", ["可交付正文"], "写入�
 QEMU = "qemu-rv64"
 QEMU_TRIPLE = "riscv64imac-unknown-none-elf"
 QEMU_BUILTINS = {
+    "读取本核时间计数": ("read_time_counter", [], "自然数"),
     "从设备地址现读一个字节": ("mmio_read8", ["自然数"], "自然数"),
     "向设备地址实写一个字节": ("store_byte", ["自然数", "自然数"], "写入回执"),
     "核对正文的字节总数": ("text_size", ["文本"], "自然数"),

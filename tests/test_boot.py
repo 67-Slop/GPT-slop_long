@@ -26,6 +26,11 @@ class BootTargetTests(unittest.TestCase):
         self.assertNotIn("std::", code)
         self.assertNotIn("String::from", code)
 
+    def test_clock_samples_are_separate_calls(self):
+        clock = '无上游入参 已按「读取本核时间计数」原口径提请承接，本次调用实际带回来的东西统一记作 '
+        source = BOOT.replace('    本轮按 交付结论', clock + '首次;\n' + clock + '再次;\n    本轮按 交付结论')
+        self.assertEqual(translate(source, QEMU).count("= read_time_counter();"), 2)
+
     def test_mmio_is_target_specific(self):
         with self.assertRaisesRegex(CompileError, "内建声明"):
             translate(BOOT)
