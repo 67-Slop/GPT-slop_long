@@ -97,7 +97,9 @@ class TetrisTests(unittest.TestCase):
         self.assertEqual(blocks(game.frame(b"s")), {(x, y+1) for x, y in first})
         self.assertEqual(blocks(game.frame()), {(x, y+2) for x, y in first})
         self.assertEqual(len(blocks(game.frame(b"\x1b[A"))), 4)
-        self.assertIn("已暂停", game.frame(b"p"))
+        paused = game.frame(b"p")
+        self.assertIn("下落义务暂缓履行，", paused)
+        self.assertIn("悬空不代表通过验收。", paused)
         os.write(game.master, b" ")
         self.assertFalse(select.select([game.master], [], [], 0.75)[0])
         self.assertIn("运行中", game.frame(b"p"))
@@ -105,7 +107,10 @@ class TetrisTests(unittest.TestCase):
         self.assertGreater(len(blocks(landed)), 4)
         self.assertRegex(landed, r"得分  [1-9]")
         for _ in range(24):
-            if "本单已满" in game.frame(b" "):
+            frame = game.frame(b" ")
+            if "本单已满" in frame:
+                self.assertIn("下一件已抵达交付现场，", frame)
+                self.assertIn("到场不等于准予入场。", frame)
                 break
         else:
             self.fail("central stack did not top out")
@@ -117,6 +122,30 @@ class TetrisTests(unittest.TestCase):
         self.assertEqual(game.child.wait(timeout=3), 0)
         self.assertIn(b"\x1b[?25h", game.through(b"\x1b[?1049l"))
         self.assertEqual(termios.tcgetattr(game.slave), game.original)
+
+    def test_clear_notice_on_hard_drop(self):
+        # Leave a horizontal I-shaped gap in the bottom row.
+        seed = [call("按位更新台账并交回实值", ["底账", str(i), "7"], f"预置{i}")
+                for i in (190, 191, 192, 197, 198, 199)]
+        fixture = GAME.read_text().replace("本轮允许滚动复核的是 色号 = 首件;",
+            "\n".join(seed + ["本轮允许滚动复核的是 色号 = 1;"]))
+        src = Path(self.tmp.name) / "预置棋盘.long"
+        binary = src.with_suffix("")
+        src.write_text(fixture)
+        subprocess.run([ROOT / "long_bin", "build", src, "-o", binary], check=True)
+        game = Session(binary)
+        self.addCleanup(game.close)
+        self.assertNotIn("销账", game.frame())
+        clear = game.frame(b" ")
+        self.assertIn("消行  1", clear)
+        self.assertIn("满格证据已逐格闭环，", clear)
+        self.assertIn("准予 1 行原地销账。", clear)
+        self.assertNotIn("销账", game.frame(b"p"))
+        self.assertIn("准予 1 行原地销账。", game.frame(b"p"))
+        deadline = time.monotonic() + 6
+        while "销账" in game.frame():
+            self.assertLess(time.monotonic(), deadline)
+        self.assertNotIn("销账", game.frame(b"r"))
 
     def test_interrupt_and_redirected_input(self):
         result = subprocess.run([self.binary], stdin=subprocess.DEVNULL, capture_output=True)
