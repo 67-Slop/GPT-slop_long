@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from compiler import CompileError, QEMU, native, translate
+from compiler import CompileError, QEMU, native, platform_bindings, translate
 
 
 BOOT = """
@@ -32,6 +32,31 @@ class BootTargetTests(unittest.TestCase):
                 self.assertIn("link-arg=--no-relax", args)
                 native("", folder, QEMU, folder)
                 self.assertNotIn("target-feature=-m,-a,-c,-zca,-zaamo,-zalrsc", run.call_args.args[0])
+
+    def test_platform_abi(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "abi.json"
+            self.assertEqual(platform_bindings(path), {})
+            path.write_text('{"imports":{"试收":["receive",1]},"exports":{"试发":["send",1]}}')
+            abi = platform_bindings(path)
+            source = BOOT + """
+            口径 「试发」(值: 自然数) -> 自然数 {
+                值 已按「试收」原口径提请承接，本次调用实际带回来的东西统一记作 原值;
+                本轮按 原值 原样交回上游
+            }
+            """
+            code = translate(source, QEMU, abi)
+            self.assertIn('link_name="receive"', code)
+            self.assertIn('export_name="send"', code)
+            with self.assertRaisesRegex(CompileError, "没有声明"):
+                translate(source, QEMU)
+            with self.assertRaisesRegex(CompileError, "平台导出"):
+                translate(BOOT, QEMU, abi)
+            for bad in ['{"imports":{"读":["bad;",1]}}', '{"imports":{"读":["read",-1]}}',
+                        '{"exports":{"读":["read",0],"写":["read",1]}}', '[]']:
+                path.write_text(bad)
+                with self.assertRaises(CompileError):
+                    platform_bindings(path)
 
     def test_byte_primitives(self):
         code = translate(BOOT, QEMU)

@@ -240,10 +240,11 @@ def rust_string(token: Token) -> str:
 
 
 class Body(Reader):
-    def __init__(self, fn: Function, functions: dict[str, Function], target: str = "host"):
+    def __init__(self, fn: Function, functions: dict[str, Function], target: str = "host",
+                 builtins: dict | None = None):
         super().__init__(fn.body)
         self.bare = target == QEMU
-        self.builtins = QEMU_BUILTINS if self.bare else HOST_BUILTINS
+        self.builtins = builtins if builtins is not None else (QEMU_BUILTINS if self.bare else HOST_BUILTINS)
         self.fn = fn
         self.functions = functions
         self.scopes: list[dict[str, Value]] = [{}]
@@ -546,8 +547,57 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
 """
 
 
-def translate(source: str, target: str = "host") -> str:
-    functions = declarations(tokenize(source), QEMU_BUILTINS if target == QEMU else HOST_BUILTINS)
+def platform_bindings(path: Path) -> dict:
+    if not path.is_file():
+        return {}
+    try:
+        abi = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise CompileError(f"{path}: {exc}") from exc
+    if not isinstance(abi, dict) or abi.keys() - {"imports", "exports"}:
+        raise CompileError("平台接口只接受 imports 和 exports")
+    names, symbols = set(QEMU_BUILTINS), set()
+    for side, table in abi.items():
+        if not isinstance(table, dict):
+            raise CompileError(f"{side} 需要口径名与平台符号的对应表")
+        for name, spec in table.items():
+            if (not name or name in names or not isinstance(spec, list) or len(spec) != 2
+                    or not isinstance(spec[0], str) or not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", spec[0])
+                    or spec[0] in symbols or type(spec[1]) is not int or not 0 <= spec[1] <= 8):
+                raise CompileError(f"平台接口重复或无效：{name}")
+            names.add(name)
+            symbols.add(spec[0])
+    return abi
+
+
+def platform_glue(abi: dict, functions: dict[str, Function]) -> str:
+    # Limit the C boundary to word-sized values. Rust references never cross it.
+    glue = []
+    for side, table in abi.items():
+        for name, (symbol, count) in table.items():
+            args = ", ".join(f"a{i}" for i in range(count))
+            params = ", ".join(f"a{i}: u64" for i in range(count))
+            if side == "imports":
+                glue.append(f'fn import_{symbol}({params}) -> u64 {{'
+                            f'extern "C" {{ #[link_name="{symbol}"] fn call({params}) -> u64; }}'
+                            f'unsafe {{ call({args}) }} }}')
+            else:
+                fn = functions.get(name)
+                if not fn or fn.result != "自然数" or [t for _, t in fn.params] != ["自然数"] * count:
+                    raise CompileError(f"平台导出口径「{name}」需要 {count} 个自然数并交回自然数")
+                glue.append(f'#[export_name="{symbol}"] pub extern "C" fn export_{symbol}({params}) -> u64 '
+                            f'{{ {fn.symbol}({args}) }}')
+    return "\n".join(glue)
+
+
+def translate(source: str, target: str = "host", abi: dict | None = None) -> str:
+    abi = abi or {}
+    builtins = HOST_BUILTINS
+    if target == QEMU:
+        builtins = dict(QEMU_BUILTINS)
+        for name, (symbol, count) in abi.get("imports", {}).items():
+            builtins[name] = ("import_" + symbol, ["自然数"] * count, "自然数")
+    functions = declarations(tokenize(source), builtins)
     entry = next(fn.symbol for fn in functions.values() if fn.entry)
     if target == QEMU:
         fault = functions.get("登记内核停驻原因")
@@ -561,9 +611,9 @@ def translate(source: str, target: str = "host") -> str:
                 if !REPORTING.swap(true, Ordering::Relaxed) {{ let _ = {fault.symbol}(reason); }}
             """
         return "\n".join([
-            QEMU_SUPPORT,
+            QEMU_SUPPORT, platform_glue(abi, functions),
             f"fn stop(_: usize, reason: &'static str) -> ! {{ {report} park() }}",
-            *(Body(fn, functions, target).compile() for fn in functions.values()),
+            *(Body(fn, functions, target, builtins).compile() for fn in functions.values()),
             f'#[no_mangle] pub extern "C" fn long_kernel_entry() -> ! {{ let _ = {entry}(); park() }}',
         ])
     chunks = [RUNTIME]
@@ -586,7 +636,7 @@ def translate(source: str, target: str = "host") -> str:
 
 
 def native(code: str, folder: Path, target: str = "host", platform: Path | None = None,
-           rv64i: bool = False) -> Path:
+           rv64i: bool = False, rv64gc: bool = False) -> Path:
     compiler = shutil.which("rustc")
     if compiler is None:
         raise CompileError("原生编译需要 PATH 中可用的 rustc")
@@ -600,7 +650,8 @@ def native(code: str, folder: Path, target: str = "host", platform: Path | None 
         if not linker_script.is_file():
             raise CompileError(f"找不到链接脚本 {linker_script}")
         code = (platform / "runtime.rs").read_text(encoding="utf-8") + "\n" + code
-        flags = ["--target", QEMU_TRIPLE, "-C", "panic=abort", "-C", "relocation-model=static",
+        triple = "riscv64gc-unknown-none-elf" if rv64gc else QEMU_TRIPLE
+        flags = ["--target", triple, "-C", "panic=abort", "-C", "relocation-model=static",
                  "-C", "code-model=medium", "-C", f"link-arg=-T{linker_script}"]
         if rv64i:
             flags += ["-C", "target-feature=-m,-a,-c,-zca,-zaamo,-zalrsc", "-C", "link-arg=--no-relax"]
@@ -619,15 +670,22 @@ def main() -> int:
         sub.add_argument("source", type=Path)
         if name in {"check", "build"}:
             sub.add_argument("--target", choices=("host", QEMU), default="host")
-        if name == "build":
-            sub.add_argument("--rv64i", action="store_true", help="仅生成 RV64I 指令，供软件模拟客机使用")
             sub.add_argument("--platform-dir", type=Path, help="qemu-rv64 平台文件目录，默认在源码旁的 platform/")
+        if name == "build":
+            isa = sub.add_mutually_exclusive_group()
+            isa.add_argument("--rv64i", action="store_true", help="仅生成 RV64I 指令，供软件模拟客机使用")
+            isa.add_argument("--rv64gc", action="store_true", help="生成 RV64GC 硬浮点目标")
             sub.add_argument("-o", "--output", type=Path)
     args = parser.parse_args()
     source = args.source
     try:
         target = getattr(args, "target", "host")
-        code = translate(source.read_text(encoding="utf-8"), target)
+        platform = getattr(args, "platform_dir", None)
+        if platform is not None and target != QEMU:
+            raise CompileError("--platform-dir 仅适用于 qemu-rv64")
+        platform = platform or source.parent / "platform"
+        abi = platform_bindings(platform / "abi.json") if target == QEMU else {}
+        code = translate(source.read_text(encoding="utf-8"), target, abi)
         if args.command == "check":
             return 0
         if args.command == "run":
@@ -635,14 +693,13 @@ def main() -> int:
                 return subprocess.run([native(code, Path(tmp))]).returncode
         if args.rv64i and target != QEMU:
             raise CompileError("--rv64i 仅适用于 qemu-rv64")
-        if args.platform_dir is not None and target != QEMU:
-            raise CompileError("--platform-dir 仅适用于 qemu-rv64")
-        platform = args.platform_dir or source.parent / "platform"
+        if args.rv64gc and target != QEMU:
+            raise CompileError("--rv64gc 仅适用于 qemu-rv64")
         output = args.output or source.with_suffix(".elf" if target == QEMU else "")
         if output.resolve() in {source.resolve(), Path(__file__).resolve(), Path(sys.argv[0]).resolve()}:
             raise CompileError("输出路径与源码或编译器重合，请用 -o 单独指定产物")
         with tempfile.TemporaryDirectory(prefix=".long-bin-", dir=output.parent) as tmp:
-            binary = native(code, Path(tmp), target, platform, args.rv64i)
+            binary = native(code, Path(tmp), target, platform, args.rv64i, args.rv64gc)
             os.replace(binary, output)
         return 0
     except (CompileError, OSError, UnicodeError) as exc:

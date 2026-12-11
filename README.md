@@ -37,6 +37,19 @@ code --install-extension ./gpt-slop-long-0.1.0.vsix
 
 如需记录故障，可提供 `口径 「登记内核停驻原因」(原因: 文本) -> 写入回执`。裸机运行时在停驻前调用它一次。
 
+### 裸机平台接口
+
+`long_bin check` 和 `long_bin build` 在 `--target qemu-rv64` 下读取平台目录中可选的 `abi.json`。用 `--platform-dir` 指定目录。需要硬浮点 C 库时，安装 `riscv64gc-unknown-none-elf` 目标并给 `build` 加 `--rv64gc`。
+
+```json
+{
+  "imports": { "解码下一帧": ["decode_next", 1] },
+  "exports": { "提交一帧": ["present_frame", 2] }
+}
+```
+
+每项依次指定 C 符号和参数个数。参数与返回值都使用 `自然数`（`uint64_t`），最多八个参数。`imports` 供龙语调用平台函数，`exports` 供平台调用已定义的龙语函数。平台负责通过链接脚本提供对应的库。
+
 ## 终端俄罗斯方块
 
 在支持 ANSI 颜色的 Linux 终端运行 [tetris.long](examples/tetris.long)。建议窗口至少 50 列、22 行，运行环境需要 `stty`。
