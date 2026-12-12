@@ -4,9 +4,11 @@ GPT-slop_long 是一门用中文工作汇报写程序的静态类型语言。编
 
 ## 运行
 
-在项目目录使用 Python 3.10 或更新版本。`build` 和 `run` 还需要 PATH 中有支持 Rust 2021 的 `rustc` 及本机链接器。生成的程序可以在兼容的系统上独立运行。
+需要 Python 3.10 或更新版本。`build` 和 `run` 还需要 PATH 中有支持 Rust 2021 的 `rustc` 及本机链接器。生成的程序可以在兼容的系统上独立运行。
 
 ```sh
+git clone https://github.com/67-Slop/GPT-slop_long.git
+cd GPT-slop_long
 ./long_bin run examples/hello.long
 ./long_bin run examples/factorial.long
 ./long_bin check examples/hello.long
@@ -31,7 +33,7 @@ code --install-extension ./gpt-slop-long-0.1.0.vsix
 
 ## QEMU 内核
 
-开机示例和构建入口位于独立项目 `GPT-slop_long-kernel`。在该项目目录执行 `make` 构建，`make run` 启动。编译器提供 `qemu-rv64` 目标，内核项目提供 `platform/runtime.rs` 和 `platform/kernel.ld`。构建内层客机时可加 `--rv64i`，将代码生成限制为基础整数指令并关闭链接器松弛。
+[GPT-slop_long-kernel](https://github.com/67-Slop/GPT-slop_long-kernel) 提供 RISC-V 内核、桌面和浏览器。两个仓库放在同一目录下，在内核仓库执行 `make window` 启动图形窗口，或执行 `make run` 启动串口终端。编译器提供 `qemu-rv64` 目标，内核项目提供 `platform/runtime.rs` 和 `platform/kernel.ld`。构建内层客机时可加 `--rv64i`，将代码生成限制为基础整数指令并关闭链接器松弛。
 
 裸机程序可以使用 `从设备地址现读一个字节`、`向设备地址实写一个字节` 操作 MMIO，用 `核对正文的字节总数` 和 `按偏移调取正文原始字节` 访问静态 UTF-8 文本。自然数字面量支持十六进制。设备地址、寄存器位和轮询逻辑由内核源码定义。裸机口径 `读取本核时间计数` 调用平台提供的 `read_time_counter()`，返回 RISC-V 时间计数器的原始读数。
 
